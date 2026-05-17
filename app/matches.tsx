@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
@@ -8,6 +9,8 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { RIDE_CONSTANTS } from "../constants";
+import { MatchResult } from "../types";
 
 const mockUsers = [
   { id: "1", name: "Kwame", destination: "East Legon" },
@@ -16,14 +19,59 @@ const mockUsers = [
 ];
 
 export default function MatchesScreen() {
-  const [timeLeft, setTimeLeft] = useState(180); // 3 minutes
+  const [timeLeft, setTimeLeft] = useState<number>(
+    RIDE_CONSTANTS.MATCHING_TIMEOUT,
+  );
   const { destination } = useLocalSearchParams();
   const [rideStatus, setRideStatus] = useState("waiting");
 
   const searchText = (destination as string)?.toLowerCase().trim();
 
-  const matchedUsers = mockUsers.filter((user) =>
-    user.destination.toLowerCase().includes(searchText),
+  // Mock match results with enhanced data
+  const mockMatches: MatchResult[] = [
+    {
+      rider: {
+        id: "1",
+        name: "Kwame",
+        destination: "East Legon",
+        location: { latitude: 5.67, longitude: -0.17 },
+        status: "available",
+      },
+      matchPercentage: 92,
+      estimatedSavings: 15.5,
+      estimatedPickupTime: 8,
+      distance: 2.3,
+    },
+    {
+      rider: {
+        id: "2",
+        name: "Ama",
+        destination: "Airport",
+        location: { latitude: 5.6, longitude: -0.19 },
+        status: "available",
+      },
+      matchPercentage: 81,
+      estimatedSavings: 12.75,
+      estimatedPickupTime: 12,
+      distance: 3.1,
+    },
+    {
+      rider: {
+        id: "3",
+        name: "Kojo",
+        destination: "East Legon",
+        location: { latitude: 5.66, longitude: -0.18 },
+        status: "available",
+      },
+      matchPercentage: 78,
+      estimatedSavings: 11.25,
+      estimatedPickupTime: 6,
+      distance: 1.8,
+    },
+  ];
+
+  const matchedUsers = mockMatches.filter((match) =>
+    match.rider.destination.toLowerCase().includes(searchText),
   );
 
   useEffect(() => {
@@ -48,7 +96,7 @@ export default function MatchesScreen() {
   useEffect(() => {
     if (rideStatus !== "waiting") return;
 
-    const availableUsers = matchedUsers.map((u) => u.name);
+    const availableUsers = matchedUsers.map((match) => match.rider.name);
 
     let currentIndex = 0;
 
@@ -81,7 +129,7 @@ export default function MatchesScreen() {
     }, 5000); // every 5 seconds
 
     return () => clearInterval(joinInterval);
-  }, [rideStatus]);
+  }, [rideStatus, matchedUsers]);
 
   const [members, setMembers] = useState<string[]>(["You"]);
   const [notification, setNotification] = useState("");
@@ -141,18 +189,79 @@ export default function MatchesScreen() {
         </View>
       ) : null}
 
-      {/* MEMBERS */}
+      {/* MATCH RESULTS */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Ride Members</Text>
+        <Text style={styles.sectionTitle}>
+          Available Matches ({matchedUsers.length})
+        </Text>
 
         <FlatList
-          data={members}
-          keyExtractor={(item, index) => index.toString()}
+          data={matchedUsers}
+          keyExtractor={(item) => item.rider.id}
           renderItem={({ item }) => (
-            <View style={styles.memberCard}>
-              <Text style={styles.memberName}>• {item}</Text>
+            <View style={styles.matchCard}>
+              <View style={styles.matchHeader}>
+                <View style={styles.riderInfo}>
+                  <Ionicons name="person-circle" size={32} color="#2563EB" />
+                  <View style={styles.riderDetails}>
+                    <Text style={styles.riderName}>{item.rider.name}</Text>
+                    <Text style={styles.riderDestination}>
+                      To {item.rider.destination}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.matchScore}>
+                  <Text style={styles.matchPercentage}>
+                    {item.matchPercentage}%
+                  </Text>
+                  <Text style={styles.matchLabel}>Match</Text>
+                </View>
+              </View>
+
+              <View style={styles.matchStats}>
+                <View style={styles.statItem}>
+                  <Ionicons name="cash" size={16} color="#16A34A" />
+                  <Text style={styles.statText}>
+                    Save ₵{item.estimatedSavings.toFixed(2)}
+                  </Text>
+                </View>
+                <View style={styles.statItem}>
+                  <Ionicons name="time" size={16} color="#F59E0B" />
+                  <Text style={styles.statText}>
+                    {item.estimatedPickupTime} min
+                  </Text>
+                </View>
+                <View style={styles.statItem}>
+                  <Ionicons name="location" size={16} color="#6B7280" />
+                  <Text style={styles.statText}>
+                    {item.distance.toFixed(1)} km
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={styles.inviteBtn}
+                onPress={() => {
+                  // TODO: Send invitation to rider
+                  Alert.alert(
+                    "Invitation Sent",
+                    `Invitation sent to ${item.rider.name}!`,
+                  );
+                }}
+              >
+                <Text style={styles.inviteBtnText}>Send Invite</Text>
+              </TouchableOpacity>
             </View>
           )}
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Ionicons name="search" size={48} color="#CBD5E1" />
+              <Text style={styles.emptyText}>No matches found</Text>
+              <Text style={styles.emptySubtext}>
+                Try adjusting your destination
+              </Text>
+            </View>
+          }
         />
       </View>
 
@@ -297,9 +406,112 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 10,
   },
-
   notificationText: {
     color: "#1D4ED8",
+    fontWeight: "500",
+  },
+  matchCard: {
+    backgroundColor: "#fff",
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 12,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+  },
+  matchHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  riderInfo: {
+    flexDirection: "row",
+    alignItems: "center",
+    flex: 1,
+  },
+  riderDetails: {
+    marginLeft: 12,
+    flex: 1,
+  },
+  riderName: {
+    fontSize: 18,
     fontWeight: "600",
+    color: "#1F2937",
+  },
+  riderDestination: {
+    fontSize: 14,
+    color: "#6B7280",
+    marginTop: 2,
+  },
+  matchScore: {
+    alignItems: "center",
+    backgroundColor: "#F0FDF4",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: "#D1FAE5",
+  },
+  matchPercentage: {
+    fontSize: 16,
+    fontWeight: "bold",
+    color: "#166534",
+  },
+  matchLabel: {
+    fontSize: 12,
+    color: "#166534",
+    marginTop: 2,
+  },
+  matchStats: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  statItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 8,
+    flex: 1,
+    marginHorizontal: 2,
+  },
+  statText: {
+    fontSize: 12,
+    color: "#374151",
+    marginLeft: 4,
+    fontWeight: "500",
+  },
+  inviteBtn: {
+    backgroundColor: "#2563EB",
+    padding: 12,
+    borderRadius: 8,
+    alignItems: "center",
+  },
+  inviteBtnText: {
+    color: "#fff",
+    fontWeight: "600",
+    fontSize: 16,
+  },
+  emptyState: {
+    alignItems: "center",
+    padding: 40,
+  },
+  emptyText: {
+    fontSize: 18,
+    fontWeight: "600",
+    color: "#6B7280",
+    marginTop: 16,
+  },
+  emptySubtext: {
+    fontSize: 14,
+    color: "#9CA3AF",
+    marginTop: 8,
   },
 });

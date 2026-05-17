@@ -1,7 +1,19 @@
 import React from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useRouter } from "expo-router";
+
+
 
 export default function ProfileScreen() {
+  const router = useRouter();
+
+  const logout = async () => {
+    await AsyncStorage.removeItem("accessToken");
+
+    router.replace("/login" as any);
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.avatar}>
@@ -28,11 +40,20 @@ export default function ProfileScreen() {
         <Text style={styles.buttonText}>Edit Profile</Text>
       </TouchableOpacity>
 
-      <TouchableOpacity style={styles.logoutBtn}>
+      {/* <TouchableOpacity style={styles.logoutBtn}>
         <Text style={styles.logoutText}>Logout</Text>
+      </TouchableOpacity> */}
+
+      <TouchableOpacity
+        style={styles.logoutBtn}
+        onPress={logout}
+      >
+        <Text style={{ color: "#fff" }}>Logout</Text>
       </TouchableOpacity>
     </View>
   );
+
+ 
 }
 
 const styles = StyleSheet.create({
@@ -103,12 +124,19 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
   },
 
-  logoutBtn: {
-    marginTop: 20,
-  },
+  // logoutBtn: {
+  //   marginTop: 20,
+  // },
 
   logoutText: {
     color: "#DC2626",
     fontWeight: "bold",
   },
+  logoutBtn: {
+  marginTop: 20,
+  backgroundColor: "#DC2626",
+  padding: 15,
+  borderRadius: 12,
+  alignItems: "center",
+},
 });

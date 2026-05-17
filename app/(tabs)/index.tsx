@@ -12,81 +12,130 @@ import {
   View,
 } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-// import MapView, { Marker } from "react-native-maps";
 import MapView, { Marker, Polyline } from "react-native-maps";
 import RideBottomSheet from "../../components/RideBottomSheet";
+import {
+  FAKE_RIDERS,
+  MOCK_RIDERS,
+  RIDE_CONSTANTS,
+  RIDE_STATUSES,
+} from "../../constants";
 import { useRide } from "../../context/RideContext";
+import { useRideMatching } from "../../hooks/useRideMatching";
+import {
+  MatchResult,
+  Ride,
+  Rider,
+  RiderLocation,
+  VehicleLocation,
+} from "../../types";
+import { calculateMidpoint } from "../../utils/distance";
+import { calculateFare, calculateRideEfficiency } from "../../utils/efficiency";
+import { fetchRides } from "../../api/rides";
 
-const mockUsers = [
-  { id: "1", name: "Kwame", destination: "East Legon", lat: 5.67, lng: -0.17 },
-  { id: "2", name: "Ama", destination: "Airport", lat: 5.6, lng: -0.19 },
-  { id: "3", name: "Kojo", destination: "East Legon", lat: 5.66, lng: -0.18 },
-];
-
-const fakeRiders = ["Yaw", "Akosua", "Fiifi", "Abena", "Kofi", "Esi"];
-
-const initialRiderLocations = [
-  {
-    name: "You",
-    latitude: 5.6037,
-    longitude: -0.187,
-    status: "Heading to meetup",
-  },
-  {
-    name: "Kwame",
-    latitude: 5.6102,
-    longitude: -0.191,
-    status: "Heading to meetup",
-  },
-  {
-    name: "Ama",
-    latitude: 5.615,
-    longitude: -0.18,
-    status: "Heading to meetup",
-  },
-];
-
-const calculateFare = (distance: number) => {
-  const baseFare = 20;
-  const perKm = 2;
-
-  return baseFare + distance * perKm;
-};
 
 export default function LocationScreen() {
   const [region, setRegion] = useState<any>(null);
   const [destination, setDestination] = useState("");
   const [loading, setLoading] = useState(true);
-  const [selectedUser, setSelectedUser] = useState<any>(null);
-  const { activeRide, setActiveRide } = useRide();
+  const [selectedUser, setSelectedUser] = useState<Rider | null>(null);
+  const { activeRide, setActiveRide, userLocation, setUserLocation } =
+    useRide();
   const [notification, setNotification] = useState("");
-  const [timeLeft, setTimeLeft] = useState(180);
+  const [timeLeft, setTimeLeft] = useState<number>(
+    RIDE_CONSTANTS.MATCHING_TIMEOUT,
+  );
   const [formattedTime, setFormattedTime] = useState("3:00");
-  {
-    /* rider locations */
-  }
-  const [riderLocations, setRiderLocations] = useState(initialRiderLocations);
-  const [vehicleLocation, setVehicleLocation] = useState({
+
+  const [riderLocations, setRiderLocations] = useState<RiderLocation[]>([
+    {
+      name: "You",
+      latitude: 5.6037,
+      longitude: -0.187,
+      status: "Heading to meetup",
+    },
+    {
+      name: "Kwame",
+      latitude: 5.6102,
+      longitude: -0.191,
+      status: "Heading to meetup",
+    },
+    {
+      name: "Ama",
+      latitude: 5.615,
+      longitude: -0.18,
+      status: "Heading to meetup",
+    },
+  ]);
+
+  const [vehicleLocation, setVehicleLocation] = useState<VehicleLocation>({
     latitude: 5.6085,
     longitude: -0.185,
+  });
+  const [backendRides, setBackendRides] = useState([]);
+
+  const loadRides = async () => {
+  try {
+    const data = await fetchRides();
+
+    setBackendRides(data);
+
+    console.log("RIDES:", data);
+  } catch (error) {
+    console.log(error);
+  }
+  };
+
+  // Convert mock users to Rider type
+  const allRiders: Rider[] = useMemo(() => {
+    return MOCK_RIDERS.map((rider) => ({
+      id: rider.id,
+      name: rider.name,
+      destination: rider.destination,
+      location: { latitude: rider.lat, longitude: rider.lng },
+      status: "available",
+    }));
+  }, []);
+
+  const matchingDestination = activeRide?.destination || destination;
+
+  // Use the matching hook
+  const { matchedRiders, topMatches } = useRideMatching({
+    userLocation: userLocation || { latitude: 5.6037, longitude: -0.187 },
+    userDestination: matchingDestination,
+    allRiders,
+    currentMembers: activeRide?.members.length || 1,
   });
 
   const resetRideState = () => {
     setNotification("");
-
     setFormattedTime("3:00");
-
-    setTimeLeft(180);
-
+    setTimeLeft(RIDE_CONSTANTS.MATCHING_TIMEOUT);
     setSelectedUser(null);
-
-    setRiderLocations([...initialRiderLocations]);
-
+    setRiderLocations([
+      {
+        name: "You",
+        latitude: 5.6037,
+        longitude: -0.187,
+        status: "Heading to meetup",
+      },
+      {
+        name: "Kwame",
+        latitude: 5.6102,
+        longitude: -0.191,
+        status: "Heading to meetup",
+      },
+      {
+        name: "Ama",
+        latitude: 5.615,
+        longitude: -0.18,
+        status: "Heading to meetup",
+      },
+    ]);
     setVehicleLocation({
-      latitude: meetupPoint.latitude,
-      longitude: meetupPoint.longitude,
+      latitude: 5.6085,
+      longitude: -0.185,
     });
-
     bottomSheetRef.current?.close();
   };
 
@@ -99,32 +148,23 @@ export default function LocationScreen() {
     longitude: -0.175,
   };
 
-  {
-    /* dynamic meetup point */
-  }
   const meetupPoint = useMemo(() => {
     if (riderLocations.length === 0) {
-      return {
-        latitude: region?.latitude || 5.6037,
-        longitude: region?.longitude || -0.187,
-      };
+      return (
+        userLocation || {
+          latitude: region?.latitude || 5.6037,
+          longitude: region?.longitude || -0.187,
+        }
+      );
     }
 
-    const totalLat = riderLocations.reduce(
-      (sum, rider) => sum + rider.latitude,
-      0,
-    );
+    const locations = riderLocations.map((rider) => ({
+      latitude: rider.latitude,
+      longitude: rider.longitude,
+    }));
 
-    const totalLng = riderLocations.reduce(
-      (sum, rider) => sum + rider.longitude,
-      0,
-    );
-
-    return {
-      latitude: totalLat / riderLocations.length,
-      longitude: totalLng / riderLocations.length,
-    };
-  }, [riderLocations, region]);
+    return calculateMidpoint(locations);
+  }, [riderLocations, region, userLocation]);
 
   const bottomSheetRef = useRef<BottomSheet>(null);
 
@@ -140,59 +180,62 @@ export default function LocationScreen() {
   const savings =
     activeRide && activeRide.members.length > 0 ? soloFare - splitFare : 0;
 
+  // Calculate ride efficiency metrics
+  const rideEfficiency = useMemo(() => {
+    const memberCount = activeRide?.members.length || 1;
+    return calculateRideEfficiency(estimatedDistance, memberCount);
+  }, [activeRide?.members.length, estimatedDistance]);
+
   const createRide = () => {
     if (!destination.trim()) {
       Alert.alert("Error", "Enter destination first");
       return;
     }
 
-    const newRide = {
+    const now = new Date();
+    const expiresAt = new Date(
+      now.getTime() + RIDE_CONSTANTS.MATCHING_TIMEOUT * 1000,
+    );
+
+    const newRide: Ride = {
       id: Date.now().toString(),
       destination,
       members: ["You"],
-      capacity: 4,
-      status: "waiting",
+      capacity: RIDE_CONSTANTS.MAX_CAPACITY,
+      status: RIDE_STATUSES.WAITING,
+      meetupPoint,
+      createdAt: now,
+      expiresAt,
     };
 
     setActiveRide(newRide);
-    setTimeLeft(180);
-    setSelectedUser(null); // close any selected user
+    setTimeLeft(RIDE_CONSTANTS.MATCHING_TIMEOUT);
+    setSelectedUser(null);
 
     console.log("CREATED RIDE:", newRide);
   };
 
-  const joinRide = (user: any) => {
-    {
-      /* If a ride already exists */
-    }
+  const joinRide = (rider: Rider) => {
     if (activeRide) {
-      {
-        /*  Prevent duplicates */
-      }
-      if (activeRide.members.includes(user.name)) {
-        Alert.alert("Info", "User already in ride");
+      // If a ride already exists
+      if (activeRide.members.includes(rider.name)) {
+        Alert.alert("Info", "Rider already in ride");
         return;
       }
 
-      {
-        /*  check capacity */
-      }
       if (activeRide.members.length >= activeRide.capacity) {
         Alert.alert("Full", "Ride is already full");
         return;
       }
-      {
-        /* lock ride after confirmation */
-      }
 
-      if (activeRide && activeRide.status === "confirmed") {
-        Alert.alert("Ride Locked", "This ride is already confirmed");
+      if (activeRide.status === RIDE_STATUSES.TRIP_STARTED) {
+        Alert.alert("Ride Locked", "This ride has already started");
         return;
       }
 
       const updatedRide = {
         ...activeRide,
-        members: [...activeRide.members, user.name],
+        members: [...activeRide.members, rider.name],
       };
 
       setActiveRide(updatedRide);
@@ -200,15 +243,21 @@ export default function LocationScreen() {
 
       console.log("UPDATED RIDE:", updatedRide);
     } else {
-      {
-        /* No ride exists → create one and join */
-      }
-      const newRide = {
+      // No ride exists → create one and join
+      const now = new Date();
+      const expiresAt = new Date(
+        now.getTime() + RIDE_CONSTANTS.MATCHING_TIMEOUT * 1000,
+      );
+
+      const newRide: Ride = {
         id: Date.now().toString(),
-        destination: user.destination,
-        members: ["You", user.name],
-        capacity: 4,
-        status: "waiting",
+        destination: rider.destination,
+        members: ["You", rider.name],
+        capacity: RIDE_CONSTANTS.MAX_CAPACITY,
+        status: RIDE_STATUSES.WAITING,
+        meetupPoint,
+        createdAt: now,
+        expiresAt,
       };
 
       setActiveRide(newRide);
@@ -231,31 +280,26 @@ export default function LocationScreen() {
 
     const updatedRide = {
       ...activeRide,
-      status: "meeting_up",
+      status: RIDE_STATUSES.MEETING_UP,
     };
 
-    setVehicleLocation({
-      latitude: meetupPoint.latitude,
-      longitude: meetupPoint.longitude,
-    });
-
+    setVehicleLocation(meetupPoint);
     setActiveRide(updatedRide);
 
-    Alert.alert("Ride Confirmed!", "You can now order your Uber/Bolt 🚗");
+    Alert.alert(
+      "Ride Confirmed!",
+      "Head to the meetup point to order your Bolt/Uber 🚗",
+    );
   };
 
-  const filteredUsers = mockUsers.filter((user) => {
-    if (!destination) return false;
-
-    const sameDestination = user.destination
-      .toLowerCase()
-      .includes(destination.toLowerCase().trim());
-
-    return sameDestination;
-  });
+  // Use matched riders from the hook instead of simple filtering
+  const filteredUsers = useMemo(() => {
+    return topMatches.map((match) => match.rider);
+  }, [topMatches]);
 
   useEffect(() => {
     getLocation();
+    loadRides();
   }, []);
 
   {
@@ -265,27 +309,23 @@ export default function LocationScreen() {
   useEffect(() => {
     if (!activeRide) return;
 
-    if (activeRide?.status !== "waiting") return;
+    if (activeRide?.status !== RIDE_STATUSES.WAITING) return;
 
     let riderIndex = 0;
 
     const interval = setInterval(() => {
-      setActiveRide((prev: any) => {
+      setActiveRide((prev: Ride | null) => {
         if (!prev) return prev;
 
-        {
-          /*stop if ride full */
-        }
+        // Stop if ride full
         if (prev.members.length >= prev.capacity) {
           clearInterval(interval);
           return prev;
         }
 
-        const nextRider = fakeRiders[riderIndex];
+        const nextRider = FAKE_RIDERS[riderIndex];
 
-        {
-          /* stop if no more riders */
-        }
+        // Stop if no more riders
         if (!nextRider) {
           clearInterval(interval);
           return prev;
@@ -293,18 +333,14 @@ export default function LocationScreen() {
 
         riderIndex++;
 
-        {
-          /* notification */
-        }
+        // Notification
         setNotification(`${nextRider} joined the ride 🚗`);
 
         setTimeout(() => {
           setNotification("");
         }, 3000);
 
-        {
-          /* auto expand sheet */
-        }
+        // Auto expand sheet
         bottomSheetRef.current?.expand();
 
         return {
@@ -337,8 +373,7 @@ export default function LocationScreen() {
     return () => clearInterval(timer);
   }, [activeRide]);
 
-  // handle ride expiration
-
+  // Handle ride expiration
   useEffect(() => {
     if (timeLeft !== 0 || !activeRide) return;
 
@@ -349,9 +384,7 @@ export default function LocationScreen() {
         : "Ride session ended.",
     );
 
-    // setActiveRide(null);
     resetRideState();
-
     setActiveRide(null);
   }, [timeLeft, activeRide]);
 
@@ -369,8 +402,8 @@ export default function LocationScreen() {
   }
   useEffect(() => {
     if (
-      activeRide?.status !== "meeting_up" &&
-      activeRide?.status !== "trip_started"
+      activeRide?.status !== RIDE_STATUSES.MEETING_UP &&
+      activeRide?.status !== RIDE_STATUSES.TRIP_STARTED
     )
       return;
 
@@ -378,23 +411,23 @@ export default function LocationScreen() {
       setRiderLocations((prev) =>
         prev.map((rider) => {
           const target =
-            activeRide.status === "meeting_up" ? meetupPoint : destinationPoint;
+            activeRide.status === RIDE_STATUSES.MEETING_UP
+              ? meetupPoint
+              : destinationPoint;
 
           const moveLat = (target.latitude - rider.latitude) * 0.08;
-
           const moveLng = (target.longitude - rider.longitude) * 0.08;
 
           const newLat = rider.latitude + moveLat;
-
           const newLng = rider.longitude + moveLng;
 
           const arrived =
             Math.abs(newLat - target.latitude) < 0.0005 &&
             Math.abs(newLng - target.longitude) < 0.0005;
 
-          // notify ONLY during meetup
+          // Notify ONLY during meetup
           if (
-            activeRide.status === "meeting_up" &&
+            activeRide.status === RIDE_STATUSES.MEETING_UP &&
             arrived &&
             rider.status !== "Arrived at meetup"
           ) {
@@ -410,7 +443,7 @@ export default function LocationScreen() {
             latitude: newLat,
             longitude: newLng,
             status:
-              activeRide.status === "meeting_up"
+              activeRide.status === RIDE_STATUSES.MEETING_UP
                 ? arrived
                   ? "Arrived at meetup"
                   : "Heading to meetup"
@@ -429,13 +462,11 @@ export default function LocationScreen() {
     /* Arrival effect */
   }
   useEffect(() => {
-    if (activeRide?.status !== "meeting_up") return;
+    if (activeRide?.status !== RIDE_STATUSES.MEETING_UP) return;
 
     const allArrived = riderLocations.every((rider) => {
       const latDiff = Math.abs(rider.latitude - meetupPoint.latitude);
-
       const lngDiff = Math.abs(rider.longitude - meetupPoint.longitude);
-
       return latDiff < 0.0005 && lngDiff < 0.0005;
     });
 
@@ -446,22 +477,23 @@ export default function LocationScreen() {
         setNotification("");
       }, 3000);
 
-      setActiveRide((prev: any) => ({
-        ...prev,
-        status: "all_arrived",
-      }));
+      setActiveRide((prev: Ride | null) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          status: RIDE_STATUSES.ALL_ARRIVED,
+        };
+      });
     }
-  }, [riderLocations]);
+  }, [riderLocations, meetupPoint]);
 
   // start vehicle movement
-
   useEffect(() => {
-    if (activeRide?.status !== "trip_started") return;
+    if (activeRide?.status !== RIDE_STATUSES.TRIP_STARTED) return;
 
     const interval = setInterval(() => {
       setVehicleLocation((prev) => {
         const moveLat = (destinationPoint.latitude - prev.latitude) * 0.08;
-
         const moveLng = (destinationPoint.longitude - prev.longitude) * 0.08;
 
         return {
@@ -577,20 +609,8 @@ export default function LocationScreen() {
 
   const router = useRouter();
 
-  const handleSearch = () => {
-    if (!destination.trim()) {
-      Alert.alert("Error", "Enter destination");
-      return;
-    }
-
-    router.push({
-      pathname: "/matching",
-      params: {
-        destination,
-        lat: region.latitude.toString(),
-        lng: region.longitude.toString(),
-      },
-    });
+  const handleJoinMatch = (match: MatchResult) => {
+    joinRide(match.rider);
   };
 
   if (loading || !region) {
@@ -613,8 +633,8 @@ export default function LocationScreen() {
             <Marker
               key={user.id}
               coordinate={{
-                latitude: user.lat,
-                longitude: user.lng,
+                latitude: user.location.latitude,
+                longitude: user.location.longitude,
               }}
               title={user.name}
               description={`Going to ${user.destination}`}
@@ -698,6 +718,9 @@ export default function LocationScreen() {
             notification={notification}
             confirmRide={confirmRide}
             cancelRide={() => setActiveRide(null)}
+            rideEfficiency={rideEfficiency}
+            availableMatches={topMatches}
+            onJoinMatch={handleJoinMatch}
           />
         )}
 
@@ -727,16 +750,53 @@ export default function LocationScreen() {
           onChangeText={(text) => setDestination(text)}
         />
 
+        <View
+  style={{
+    position: "absolute",
+    top: 130,
+    left: 20,
+    right: 20,
+    backgroundColor: "#fff",
+    padding: 10,
+    borderRadius: 10,
+    elevation: 5,
+    maxHeight: 200,
+  }}
+>
+      <Text style={{ fontWeight: "bold" }}>
+        Active Backend Rides
+      </Text>
+
+      {backendRides.map((ride: any) => (
+        <View
+          key={ride.id}
+          style={{
+            marginTop: 10,
+            paddingBottom: 10,
+            borderBottomWidth: 1,
+            borderBottomColor: "#ddd",
+          }}
+        >
+          <Text>
+            Destination: {ride.destination}
+          </Text>
+
+          <Text>
+            Creator: {ride.creator_username}
+          </Text>
+
+          <Text>
+            Status: {ride.status}
+          </Text>
+        </View>
+          ))}
+        </View>
+
         {!selectedUser && !activeRide && (
           <View style={styles.buttonContainer}>
             <TouchableOpacity style={styles.createBtn} onPress={createRide}>
               <Ionicons name="add-circle" size={22} color="#fff" />
               <Text style={styles.createBtnText}>Create Ride</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.findBtn} onPress={handleSearch}>
-              <Ionicons name="search" size={22} color="#fff" />
-              <Text style={styles.findBtnText}>Find Ride Partners</Text>
             </TouchableOpacity>
           </View>
         )}
