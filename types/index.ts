@@ -22,6 +22,8 @@ export interface Ride {
   meetupPoint?: Location;
   createdAt: Date;
   expiresAt: Date;
+  backendRideId?: number;
+  creatorUsername?: string;
 }
 
 export interface MatchResult {

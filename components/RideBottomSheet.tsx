@@ -1,7 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
 import BottomSheet, { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import React, { forwardRef, useMemo } from "react";
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
 import { MatchResult, RideEfficiency } from "../types";
 
@@ -16,7 +22,10 @@ const getStatusIcon = (status: string) => {
     case "all_arrived":
       return "checkmark-circle";
     case "trip_completed":
+    case "completed":
       return "flag";
+    case "cancelled":
+      return "close-circle";
     default:
       return "information-circle";
   }
@@ -33,7 +42,10 @@ const getStatusStyle = (status: string) => {
     case "all_arrived":
       return { backgroundColor: "#8B5CF6" }; // Purple
     case "trip_completed":
+    case "completed":
       return { backgroundColor: "#06B6D4" }; // Cyan
+    case "cancelled":
+      return { backgroundColor: "#EF4444" }; // Red
     default:
       return { backgroundColor: "#6B7280" }; // Gray
   }
@@ -50,6 +62,10 @@ type Props = {
   notification: string;
   confirmRide: () => void;
   cancelRide: () => void;
+  startRide?: () => void;
+  completeRide?: () => void;
+  isCreator: boolean;
+  rideActionLoading?: "confirm" | "start" | "complete" | "cancel" | null;
   rideEfficiency: RideEfficiency;
   availableMatches?: MatchResult[];
   onJoinMatch?: (match: MatchResult) => void;
@@ -68,6 +84,10 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
       notification,
       confirmRide,
       cancelRide,
+      startRide,
+      completeRide,
+      isCreator,
+      rideActionLoading,
       rideEfficiency,
       availableMatches = [],
       onJoinMatch,
@@ -285,14 +305,71 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
 
           {/* Fixed Buttons at Bottom */}
           <View style={styles.buttonContainer}>
-            {rideStatus === "waiting" && (
-              <TouchableOpacity style={styles.confirmBtn} onPress={confirmRide}>
-                <Text style={styles.btnText}>Confirm Ride</Text>
-              </TouchableOpacity>
+            {isCreator ? (
+              <>
+                {rideStatus === "waiting" && (
+                  <TouchableOpacity
+                    style={styles.confirmBtn}
+                    onPress={confirmRide}
+                    disabled={rideActionLoading === "confirm"}
+                  >
+                    {rideActionLoading === "confirm" ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>Confirm Ride</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+
+                {(rideStatus === "meeting_up" || rideStatus === "all_arrived") && (
+                  <TouchableOpacity
+                    style={styles.confirmBtn}
+                    onPress={startRide}
+                    disabled={rideActionLoading === "start"}
+                  >
+                    {rideActionLoading === "start" ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>Start Trip</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+
+                {rideStatus === "trip_started" && (
+                  <TouchableOpacity
+                    style={styles.confirmBtn}
+                    onPress={completeRide}
+                    disabled={rideActionLoading === "complete"}
+                  >
+                    {rideActionLoading === "complete" ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>Complete Ride</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+
+                {rideStatus !== "completed" && rideStatus !== "cancelled" && (
+                  <TouchableOpacity
+                    style={styles.cancelBtn}
+                    onPress={cancelRide}
+                    disabled={rideActionLoading === "cancel"}
+                  >
+                    {rideActionLoading === "cancel" ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.btnText}>Cancel Ride</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </>
+            ) : (
+              <View style={styles.creatorInfoBox}>
+                <Text style={styles.creatorInfoText}>
+                  Ride control actions are available only to the creator.
+                </Text>
+              </View>
             )}
-            <TouchableOpacity style={styles.cancelBtn} onPress={cancelRide}>
-              <Text style={styles.btnText}>Cancel Ride</Text>
-            </TouchableOpacity>
           </View>
         </Animated.View>
       </BottomSheet>
@@ -551,6 +628,20 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "bold",
     fontSize: 16,
+  },
+
+  creatorInfoBox: {
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+    backgroundColor: "#F8FAFC",
+  },
+
+  creatorInfoText: {
+    color: "#475569",
+    fontSize: 14,
+    lineHeight: 20,
   },
   progressContainer: {
     marginTop: 10,

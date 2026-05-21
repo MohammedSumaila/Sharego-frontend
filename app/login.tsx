@@ -11,7 +11,7 @@ import {
 import { useRouter } from "expo-router";
 
 import { loginUser } from "../api/auth";
-import { saveToken } from "../utils/storage";
+import { saveToken, saveRefreshToken, saveUsername } from "../utils/storage";
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -24,6 +24,10 @@ export default function LoginScreen() {
       const data = await loginUser(username, password);
 
       await saveToken(data.access);
+      if (data.refresh) {
+        await saveRefreshToken(data.refresh);
+      }
+      await saveUsername(username);
 
       Alert.alert("Success", "Logged in successfully");
 
