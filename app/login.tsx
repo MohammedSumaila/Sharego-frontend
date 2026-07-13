@@ -11,7 +11,7 @@ import {
 import { useRouter } from "expo-router";
 
 import { loginUser } from "../api/auth";
-import { saveToken, saveRefreshToken, saveUsername } from "../utils/storage";
+import { saveRefreshToken, saveToken, saveUsername } from "../utils/storage";
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -33,9 +33,18 @@ export default function LoginScreen() {
 
       router.replace("/(tabs)");
     } catch (error: any) {
-      console.log(error.response?.data);
+      const axiosError = error?.toJSON ? error.toJSON() : error;
+      console.log("Login error:", axiosError);
 
-      Alert.alert("Login Failed", "Invalid credentials");
+      const message =
+        error?.response?.data ||
+        error?.message ||
+        "Unable to connect to the authentication server.";
+
+      Alert.alert(
+        "Login Failed",
+        typeof message === "string" ? message : JSON.stringify(message),
+      );
     }
   };
 

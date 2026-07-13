@@ -1,13 +1,13 @@
 import axios from "axios";
 import {
-  getToken,
   getRefreshToken,
-  saveToken,
-  removeToken,
+  getToken,
   removeRefreshToken,
+  removeToken,
+  saveToken,
 } from "../utils/storage";
 
-const API_BASE_URL = "http://10.134.238.67:8000";
+const API_BASE_URL = "http://10.248.66.67:8000";
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -50,7 +50,8 @@ api.interceptors.response.use(
 
           if (newAccess) {
             await saveToken(newAccess);
-            api.defaults.headers.common["Authorization"] = `Bearer ${newAccess}`;
+            api.defaults.headers.common["Authorization"] =
+              `Bearer ${newAccess}`;
             originalRequest.headers["Authorization"] = `Bearer ${newAccess}`;
             return api(originalRequest);
           }

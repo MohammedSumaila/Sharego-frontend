@@ -11,12 +11,16 @@ export interface Rider {
   location: Location;
   status: string;
   avatar?: string;
+  rideId?: number;
 }
 
 export interface Ride {
   id: string;
   destination: string;
-  members: string[];
+  members: {
+    id: number;
+    username: string;
+  }[];
   capacity: number;
   status: string;
   meetupPoint?: Location;
@@ -24,6 +28,10 @@ export interface Ride {
   expiresAt: Date;
   backendRideId?: number;
   creatorUsername?: string;
+  pickupLatitude?: number;
+  pickupLongitude?: number;
+  destinationLatitude?: number;
+  destinationLongitude?: number;
 }
 
 export interface MatchResult {
@@ -32,6 +40,13 @@ export interface MatchResult {
   estimatedSavings: number;
   estimatedPickupTime: number; // in minutes
   distance: number; // in km
+  rideId?: number;
+  capacity?: number;
+  status?: string;
+  pickupLatitude?: number;
+  pickupLongitude?: number;
+  destinationLatitude?: number;
+  destinationLongitude?: number;
 }
 
 export interface VehicleLocation {

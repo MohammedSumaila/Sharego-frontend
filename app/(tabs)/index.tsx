@@ -2,10 +2,16 @@ import { Ionicons } from "@expo/vector-icons";
 import BottomSheet from "@gorhom/bottom-sheet";
 import * as Location from "expo-location";
 import { useRouter } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
-  Alert,
   ActivityIndicator,
+  Alert,
   FlatList,
   StyleSheet,
   Text,
@@ -15,6 +21,17 @@ import {
 } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import MapView, { Marker, Polyline } from "react-native-maps";
+import {
+  cancelRideApi,
+  completeRideApi,
+  confirmRideApi,
+  createRideApi,
+  fetchRides,
+  joinRideApi,
+  leaveRideApi,
+  removeMemberApi,
+  startRideApi,
+} from "../../api/rides";
 import RideBottomSheet from "../../components/RideBottomSheet";
 import {
   FAKE_RIDERS,
@@ -31,33 +48,35 @@ import {
   RiderLocation,
   VehicleLocation,
 } from "../../types";
-import { calculateMidpoint } from "../../utils/distance";
+import { calculateMidpoint, geocodeDestination } from "../../utils/distance";
 import { calculateFare, calculateRideEfficiency } from "../../utils/efficiency";
-import {
-  fetchRides,
-  createRideApi,
-  joinRideApi,
-  confirmRideApi,
-  startRideApi,
-  completeRideApi,
-  cancelRideApi,
-} from "../../api/rides";
 import { getToken, getUsername } from "../../utils/storage";
 
+// Backend API payload type definitions
+// This type mirrors the ride object returned by the server.
 type BackendRide = {
   id: number;
   destination: string;
   creator_username: string;
   status: string;
   capacity: number;
-  members: { username: string }[];
+  members: {
+    id: number;
+    username: string;
+    joined_at?: string;
+  }[];
   created_at?: string;
 };
 
-
 export default function LocationScreen() {
+  // Component state: map view, destination input, ride matching, and auth state.
   const [region, setRegion] = useState<any>(null);
   const [destination, setDestination] = useState("");
+  const [destinationLat, setDestinationLat] = useState<number | null>(null);
+  const [destinationLng, setDestinationLng] = useState<number | null>(null);
+  const [searchingMatches, setSearchingMatches] = useState(false);
+  const [matchSearchVersion, setMatchSearchVersion] = useState(0);
+  const [matchResultsVisible, setMatchResultsVisible] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedUser, setSelectedUser] = useState<Rider | null>(null);
   const { activeRide, setActiveRide, userLocation, setUserLocation } =
@@ -102,7 +121,14 @@ export default function LocationScreen() {
   const [rideReadyToComplete, setRideReadyToComplete] = useState(false);
   const [currentUsername, setCurrentUsername] = useState<string | null>(null);
   const [showRidesList, setShowRidesList] = useState(false);
+  const [leavingRide, setLeavingRide] = useState(false);
+  const [joiningRide, setJoiningRide] = useState(false);
+  const [removingMemberId, setRemovingMemberId] = useState<number | null>(null);
+  const previousUsernameRef = useRef<string | null>(null);
 
+  // === Auth state and user account ===
+  // Load the currently logged-in username from storage.
+  // This is used to determine whether the active ride belongs to the current account.
   useEffect(() => {
     const loadUser = async () => {
       const username = await getUsername();
@@ -112,11 +138,93 @@ export default function LocationScreen() {
     loadUser();
   }, []);
 
+  // Reset ride UI only when the logged-in account actually changes.
+  // This prevents stale ride state from leaking between different users.
+  useEffect(() => {
+    const normalizedCurrent = normalizeUsername(currentUsername);
+    const normalizedPrevious = normalizeUsername(previousUsernameRef.current);
+
+    const isAccountSwitch =
+      previousUsernameRef.current !== null &&
+      currentUsername !== null &&
+      normalizedPrevious !== normalizedCurrent;
+
+    if (isAccountSwitch) {
+      setActiveRide(null);
+      setSelectedUser(null);
+      setNotification("");
+      setMatchResultsVisible(false);
+      setShowRidesList(false);
+    }
+
+    if (currentUsername !== null) {
+      previousUsernameRef.current = currentUsername;
+    }
+  }, [currentUsername, setActiveRide]);
+
+  // === Active ride ownership validation ===
+  // Ensure the active ride belongs to the current user, and normalize temporary placeholder names.
+  useEffect(() => {
+    if (!currentUsername) return;
+
+    const normalizedUsername = normalizeUsername(currentUsername);
+    const currentRide = activeRideRef.current;
+
+    if (currentRide) {
+      const currentParticipant =
+        normalizeUsername(currentRide.creatorUsername) === normalizedUsername ||
+        currentRide.members.some(
+          (member) => normalizeUsername(member.username) === normalizedUsername,
+        );
+
+      if (!currentParticipant) {
+        setActiveRide(null);
+        setSelectedUser(null);
+        setNotification("");
+        setMatchResultsVisible(false);
+        setShowRidesList(false);
+        return;
+      }
+    }
+
+    if (!currentRide) return;
+
+    const shouldSyncUsername =
+      currentRide.members.some(
+        (member) => normalizeUsername(member.username) === "you",
+      ) || normalizeUsername(currentRide.creatorUsername) === "you";
+
+    if (!shouldSyncUsername) return;
+
+    setActiveRide((prev) => {
+      if (!prev) return prev;
+
+      const nextMembers = prev.members.map((member) =>
+        normalizeUsername(member.username) === "you"
+          ? { ...member, username: currentUsername }
+          : member,
+      );
+
+      return {
+        ...prev,
+        creatorUsername:
+          normalizeUsername(prev.creatorUsername) === "you"
+            ? currentUsername
+            : prev.creatorUsername,
+        members: nextMembers,
+      };
+    });
+  }, [currentUsername, activeRide]);
+
+  // === Active ride ref ===
+  // Keep a ref to the latest active ride so callbacks can access it safely.
   const activeRideRef = useRef<typeof activeRide | null>(null);
   useEffect(() => {
     activeRideRef.current = activeRide;
   }, [activeRide]);
 
+  // === Helper utilities ===
+  // Helper: numeric rank for ride statuses so we can compare backend and local state.
   const getRideStatusRank = (status: string) => {
     switch (status) {
       case RIDE_STATUSES.WAITING:
@@ -137,11 +245,34 @@ export default function LocationScreen() {
     }
   };
 
+  // Helper: convert backend ride member payload into the local ride member shape.
+  const mapBackendMembersToRideMembers = (
+    members?: Array<{ id: number; username: string }>,
+  ): Ride["members"] =>
+    members?.map((member) => ({
+      id: member.id,
+      username: member.username,
+    })) ?? [];
+
+  // === Backend ride mapping ===
+
+  const createRideMember = (
+    username: string,
+    id = Date.now(),
+  ): Ride["members"][number] => ({
+    id,
+    username,
+  });
+
+  const normalizeUsername = (value?: string | null) =>
+    value?.trim().toLowerCase() || "";
+
+  // Convert a full backend ride object into the local Ride model.
   const mapBackendRideToLocalRide = (
     ride: BackendRide,
     currentRide: Ride | null,
   ): Ride => {
-    const mappedMembers = ride.members.map((member) => member.username);
+    const mappedMembers = mapBackendMembersToRideMembers(ride.members);
 
     const updatedRide: Ride = {
       id: ride.id.toString(),
@@ -160,7 +291,10 @@ export default function LocationScreen() {
     };
 
     if (!currentRide) {
-      return updatedRide;
+      return {
+        ...updatedRide,
+        creatorUsername: ride.creator_username,
+      };
     }
 
     const backendRank = getRideStatusRank(updatedRide.status);
@@ -172,12 +306,14 @@ export default function LocationScreen() {
         members: mappedMembers,
         capacity: ride.capacity,
         status: updatedRide.status,
+        creatorUsername: ride.creator_username,
       };
     }
 
     return currentRide;
   };
 
+  // Fetch rides from the server and reconcile with the currently active ride.
   const loadRides = useCallback(async () => {
     try {
       const data: BackendRide[] = await fetchRides();
@@ -191,9 +327,19 @@ export default function LocationScreen() {
         );
 
         if (matchedBackendRide) {
-          setActiveRide((prev) =>
-            mapBackendRideToLocalRide(matchedBackendRide, prev ?? null),
+          const isTerminalRide = ["completed", "cancelled"].includes(
+            matchedBackendRide.status,
           );
+
+          if (isTerminalRide) {
+            setActiveRide(null);
+          } else {
+            setActiveRide((prev) =>
+              mapBackendRideToLocalRide(matchedBackendRide, prev ?? null),
+            );
+          }
+        } else {
+          setActiveRide(null);
         }
       }
 
@@ -203,32 +349,22 @@ export default function LocationScreen() {
     }
   }, []);
 
-  const handleBackendRideJoin = async (ride: BackendRide) => {
-    if (ride.members.length >= ride.capacity) {
-      Alert.alert("Ride Full", "This ride is already full.");
-      return;
-    }
-
-    if (ride.status !== "waiting") {
-      Alert.alert("Cannot Join", "This ride is no longer open for joining.");
-      return;
-    }
-
-    setJoinLoadingId(ride.id);
+  // === Backend ride sync ===
+  // Join a ride from the backend match list.
+  const joinMatchRide = async (rideId: number) => {
+    setJoinLoadingId(rideId);
 
     try {
-      const updatedBackendRide = await joinRideApi(ride.id);
+      const updatedBackendRide = await joinRideApi(rideId);
       Alert.alert("Joined", "You have successfully joined the ride.");
 
       await loadRides();
 
-      if (!activeRide || activeRide.backendRideId === ride.id) {
+      if (!activeRide || activeRide.backendRideId === rideId) {
         const localRide: Ride = {
           id: updatedBackendRide.id.toString(),
           destination: updatedBackendRide.destination,
-          members: updatedBackendRide.members.map(
-            (member: { username: string }) => member.username,
-          ),
+          members: mapBackendMembersToRideMembers(updatedBackendRide.members),
           capacity: updatedBackendRide.capacity,
           status:
             updatedBackendRide.status === "completed"
@@ -247,13 +383,30 @@ export default function LocationScreen() {
       }
     } catch (error: any) {
       const message =
-        error?.response?.data?.detail || error?.message || "Unable to join ride.";
+        error?.response?.data?.detail ||
+        error?.message ||
+        "Unable to join ride.";
       Alert.alert("Join failed", message.toString());
     } finally {
       setJoinLoadingId(null);
     }
   };
 
+  const handleBackendRideJoin = async (ride: BackendRide) => {
+    if (ride.members.length >= ride.capacity) {
+      Alert.alert("Ride Full", "This ride is already full.");
+      return;
+    }
+
+    if (ride.status !== "waiting") {
+      Alert.alert("Cannot Join", "This ride is no longer open for joining.");
+      return;
+    }
+
+    return joinMatchRide(ride.id);
+  };
+
+  // === Local rider and matching setup ===
   // Convert mock users to Rider type
   const allRiders: Rider[] = useMemo(() => {
     return MOCK_RIDERS.map((rider) => ({
@@ -266,6 +419,12 @@ export default function LocationScreen() {
   }, []);
 
   const matchingDestination = activeRide?.destination || destination;
+
+  // Memoize userLocation object to prevent recreation on every render
+  const memoizedUserLocation = useMemo(
+    () => userLocation || { latitude: 5.6037, longitude: -0.187 },
+    [userLocation],
+  );
 
   const rideStatusLabels: Record<string, string> = {
     waiting: "Waiting",
@@ -280,14 +439,57 @@ export default function LocationScreen() {
   const getStatusLabel = (status: string) =>
     rideStatusLabels[status] || status.replace(/_/g, " ");
 
+  // === Ride UI helpers ===
+  // === Ride matching ===
+  // Handler to find rides based on destination input
+  // Trigger ride matching for the current destination.
+  const handleFindMatches = async () => {
+    if (!destination.trim()) {
+      Alert.alert("Missing Destination", "Please enter a destination.");
+      return;
+    }
+
+    setSearchingMatches(true);
+    setMatchResultsVisible(true);
+
+    // Geocode destination text to coordinates
+    const coords = geocodeDestination(destination);
+    if (!coords) {
+      Alert.alert(
+        "Location Not Found",
+        `"${destination}" could not be found. Try another location.`,
+      );
+      setSearchingMatches(false);
+      return;
+    }
+
+    setDestinationLat(coords.latitude);
+    setDestinationLng(coords.longitude);
+    setMatchSearchVersion((prev) => prev + 1);
+    setSearchingMatches(false);
+  };
+
   // Use the matching hook
-  const { matchedRiders, topMatches } = useRideMatching({
-    userLocation: userLocation || { latitude: 5.6037, longitude: -0.187 },
-    userDestination: matchingDestination,
+  const { matchedRiders, topMatches, loadingMatches, error } = useRideMatching({
+    userLocation: memoizedUserLocation,
+    destinationLat,
+    destinationLng,
     allRiders,
     currentMembers: activeRide?.members.length || 1,
+    searchVersion: matchSearchVersion,
   });
 
+  // Reset searchVersion after matching completes
+  useEffect(() => {
+    if (!loadingMatches && matchSearchVersion > 0) {
+      const timer = setTimeout(() => {
+        setMatchSearchVersion(0);
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [loadingMatches, matchSearchVersion]);
+
+  // Reset the local ride UI state after a ride ends or is cancelled.
   const resetRideState = () => {
     setNotification("");
     setFormattedTime("3:00");
@@ -368,6 +570,7 @@ export default function LocationScreen() {
     return calculateRideEfficiency(estimatedDistance, memberCount);
   }, [activeRide?.members.length, estimatedDistance]);
 
+  // Create a new ride in the backend and set it as the active ride.
   const createRide = async () => {
     if (!destination.trim()) {
       Alert.alert("Error", "Enter destination first");
@@ -407,7 +610,7 @@ export default function LocationScreen() {
       const localRide: Ride = {
         id: backendRide.id.toString(),
         destination: backendRide.destination,
-        members: backendRide.members?.map((member) => member.username) || ["You"],
+        members: mapBackendMembersToRideMembers(backendRide.members),
         capacity: backendRide.capacity,
         status: backendRide.status,
         meetupPoint,
@@ -433,7 +636,9 @@ export default function LocationScreen() {
       const message =
         (responseData && typeof responseData === "object"
           ? JSON.stringify(responseData)
-          : responseData) || error?.message || "Unable to create ride.";
+          : responseData) ||
+        error?.message ||
+        "Unable to create ride.";
 
       Alert.alert(
         `Create failed${status ? ` (${status})` : ""}`,
@@ -444,10 +649,16 @@ export default function LocationScreen() {
     }
   };
 
-  const joinRide = (rider: Rider) => {
+  // Add the selected rider to the active ride, or create a new ride and join immediately.
+  const joinRide = async (rider: Rider) => {
+    if (rider.rideId) {
+      await joinMatchRide(rider.rideId);
+      return;
+    }
+
     if (activeRide) {
       // If a ride already exists
-      if (activeRide.members.includes(rider.name)) {
+      if (activeRide.members.some((member) => member.username === rider.name)) {
         Alert.alert("Info", "Rider already in ride");
         return;
       }
@@ -464,7 +675,7 @@ export default function LocationScreen() {
 
       const updatedRide = {
         ...activeRide,
-        members: [...activeRide.members, rider.name],
+        members: [...activeRide.members, createRideMember(rider.name)],
       };
 
       setActiveRide(updatedRide);
@@ -481,7 +692,10 @@ export default function LocationScreen() {
       const newRide: Ride = {
         id: Date.now().toString(),
         destination: rider.destination,
-        members: ["You", rider.name],
+        members: [
+          createRideMember(currentUsername || "You", -1),
+          createRideMember(rider.name, Date.now() + 1),
+        ],
         capacity: RIDE_CONSTANTS.MAX_CAPACITY,
         status: RIDE_STATUSES.WAITING,
         meetupPoint,
@@ -497,9 +711,26 @@ export default function LocationScreen() {
     }
   };
 
+  // Determine whether the current user is the creator of the active ride.
   const isActiveRideCreator = Boolean(
-    activeRide?.creatorUsername && currentUsername === activeRide.creatorUsername,
+    activeRide?.creatorUsername &&
+    currentUsername &&
+    normalizeUsername(currentUsername) ===
+      normalizeUsername(activeRide.creatorUsername),
   );
+
+  const isCurrentRideParticipant = Boolean(
+    activeRide &&
+    currentUsername &&
+    (isActiveRideCreator ||
+      activeRide.members.some(
+        (member) =>
+          normalizeUsername(member.username) ===
+          normalizeUsername(currentUsername),
+      )),
+  );
+
+  const shouldShowRideSheet = Boolean(activeRide && isCurrentRideParticipant);
 
   const handleConfirmRide = async () => {
     if (!activeRide) return;
@@ -537,9 +768,7 @@ export default function LocationScreen() {
           ? {
               ...prev,
               status: backendRide.status,
-              members: backendRide.members.map(
-                (member: { username: string }) => member.username,
-              ),
+              members: mapBackendMembersToRideMembers(backendRide.members),
             }
           : prev,
       );
@@ -547,8 +776,10 @@ export default function LocationScreen() {
       Alert.alert("Ride Confirmed!", "The ride has been confirmed.");
     } catch (error: any) {
       const message =
-        error?.response?.data?.error || error?.response?.data?.detail ||
-        error?.message || "Unable to confirm ride.";
+        error?.response?.data?.error ||
+        error?.response?.data?.detail ||
+        error?.message ||
+        "Unable to confirm ride.";
       Alert.alert("Confirmation failed", message.toString());
     } finally {
       setRideActionLoading(null);
@@ -576,20 +807,139 @@ export default function LocationScreen() {
           ? {
               ...prev,
               status: backendRide.status,
-              members: backendRide.members.map(
-                (member: { username: string }) => member.username,
-              ),
+              members: mapBackendMembersToRideMembers(backendRide.members),
             }
           : prev,
       );
       Alert.alert("Trip Started", "The trip is now in progress.");
     } catch (error: any) {
       const message =
-        error?.response?.data?.error || error?.response?.data?.detail ||
-        error?.message || "Unable to start trip.";
+        error?.response?.data?.error ||
+        error?.response?.data?.detail ||
+        error?.message ||
+        "Unable to start trip.";
       Alert.alert("Start failed", message.toString());
     } finally {
       setRideActionLoading(null);
+    }
+  };
+
+  const handleLeaveRide = async () => {
+    if (!activeRide) return;
+
+    try {
+      setLeavingRide(true);
+
+      await leaveRideApi(Number(activeRide.id));
+
+      await loadRides();
+
+      Alert.alert("Success", "You have left the ride.");
+
+      setActiveRide(null);
+    } catch (error: any) {
+      Alert.alert(
+        "Error",
+        error?.response?.data?.error || "Failed to leave ride",
+      );
+    } finally {
+      setLeavingRide(false);
+    }
+  };
+
+  const handleJoinActiveRide = async () => {
+    if (!activeRide) return;
+
+    if (isActiveRideCreator) {
+      Alert.alert("Info", "You are the creator of this ride.");
+      return;
+    }
+
+    if (
+      activeRide.members.some(
+        (member) =>
+          normalizeUsername(member.username) ===
+          normalizeUsername(currentUsername),
+      )
+    ) {
+      return;
+    }
+
+    if (activeRide.members.length >= activeRide.capacity) {
+      Alert.alert("Ride Full", "This ride is already full.");
+      return;
+    }
+
+    if (activeRide.status !== RIDE_STATUSES.WAITING) {
+      Alert.alert("Cannot Join", "This ride is no longer open for joining.");
+      return;
+    }
+
+    try {
+      setJoiningRide(true);
+
+      if (!activeRide.backendRideId) {
+        setActiveRide((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: [
+                  ...prev.members,
+                  createRideMember(currentUsername || "You"),
+                ],
+              }
+            : prev,
+        );
+        return;
+      }
+
+      await joinRideApi(activeRide.backendRideId);
+      await loadRides();
+      Alert.alert("Joined", "You have joined the ride.");
+    } catch (error: any) {
+      const message =
+        error?.response?.data?.detail ||
+        error?.response?.data?.error ||
+        error?.message ||
+        "Unable to join ride.";
+      Alert.alert("Join failed", message.toString());
+    } finally {
+      setJoiningRide(false);
+    }
+  };
+
+  const handleRemoveMember = async (memberId: number) => {
+    if (!activeRide?.backendRideId) {
+      Alert.alert("Unavailable", "This ride is not backed by the server.");
+      return;
+    }
+
+    if (!isActiveRideCreator) {
+      Alert.alert(
+        "Permission denied",
+        "Only the ride creator can remove members.",
+      );
+      return;
+    }
+
+    setRemovingMemberId(memberId);
+
+    try {
+      await removeMemberApi(activeRide.backendRideId, memberId);
+      await loadRides();
+      Alert.alert(
+        "Member removed",
+        "The member has been removed from the ride.",
+      );
+    } catch (error: any) {
+      const message =
+        error?.response?.data?.detail ||
+        error?.response?.data?.error ||
+        error?.message ||
+        "Unable to remove member.";
+      Alert.alert("Remove failed", message.toString());
+    } finally {
+      setRemovingMemberId(null);
     }
   };
 
@@ -628,8 +978,10 @@ export default function LocationScreen() {
       }, 2000);
     } catch (error: any) {
       const message =
-        error?.response?.data?.error || error?.response?.data?.detail ||
-        error?.message || "Unable to complete ride.";
+        error?.response?.data?.error ||
+        error?.response?.data?.detail ||
+        error?.message ||
+        "Unable to complete ride.";
       Alert.alert("Complete failed", message.toString());
     } finally {
       setRideActionLoading(null);
@@ -668,8 +1020,10 @@ export default function LocationScreen() {
       }, 2000);
     } catch (error: any) {
       const message =
-        error?.response?.data?.error || error?.response?.data?.detail ||
-        error?.message || "Unable to cancel ride.";
+        error?.response?.data?.error ||
+        error?.response?.data?.detail ||
+        error?.message ||
+        "Unable to cancel ride.";
       Alert.alert("Cancel failed", message.toString());
     } finally {
       setRideActionLoading(null);
@@ -694,9 +1048,7 @@ export default function LocationScreen() {
     return () => clearInterval(interval);
   }, []);
 
-  {
-    /*riders joining active ride */
-  }
+  // === Simulated rider join effect ===
 
   useEffect(() => {
     if (!activeRide) return;
@@ -737,7 +1089,7 @@ export default function LocationScreen() {
 
         return {
           ...prev,
-          members: [...prev.members, nextRider],
+          members: [...prev.members, createRideMember(nextRider)],
         };
       });
     }, 5000);
@@ -745,9 +1097,7 @@ export default function LocationScreen() {
     return () => clearInterval(interval);
   }, [activeRide?.status]);
 
-  {
-    /* countdown timer */
-  }
+  // === Countdown timer effect ===
   useEffect(() => {
     if (!activeRide) return;
 
@@ -765,37 +1115,13 @@ export default function LocationScreen() {
     return () => clearInterval(timer);
   }, [activeRide]);
 
-  // Handle ride expiration
+  // === Rider movement effect ===
   useEffect(() => {
-    if (timeLeft !== 0 || !activeRide) return;
-
-    Alert.alert(
-      "Ride Expired",
-      activeRide.members.length < 2
-        ? "Not enough riders joined in time."
-        : "Ride session ended.",
-    );
-
-    resetRideState();
-    setActiveRide(null);
-  }, [timeLeft, activeRide]);
-
-  {
-    /* format time left */
-  }
-  useEffect(() => {
-    const minutes = Math.floor(timeLeft / 60);
-    const seconds = timeLeft % 60;
-    setFormattedTime(`${minutes}:${seconds < 10 ? "0" : ""}${seconds}`);
-  }, [timeLeft]);
-
-  {
-    /* rider movement effect */
-  }
-  useEffect(() => {
+    const currentRide = activeRide;
     if (
-      activeRide?.status !== RIDE_STATUSES.MEETING_UP &&
-      activeRide?.status !== RIDE_STATUSES.TRIP_STARTED
+      !currentRide ||
+      (currentRide.status !== RIDE_STATUSES.MEETING_UP &&
+        currentRide.status !== RIDE_STATUSES.TRIP_STARTED)
     )
       return;
 
@@ -803,7 +1129,7 @@ export default function LocationScreen() {
       setRiderLocations((prev) =>
         prev.map((rider) => {
           const target =
-            activeRide.status === RIDE_STATUSES.MEETING_UP
+            currentRide.status === RIDE_STATUSES.MEETING_UP
               ? meetupPoint
               : destinationPoint;
 
@@ -819,7 +1145,7 @@ export default function LocationScreen() {
 
           // Notify ONLY during meetup
           if (
-            activeRide.status === RIDE_STATUSES.MEETING_UP &&
+            currentRide.status === RIDE_STATUSES.MEETING_UP &&
             arrived &&
             rider.status !== "Arrived at meetup"
           ) {
@@ -835,7 +1161,7 @@ export default function LocationScreen() {
             latitude: newLat,
             longitude: newLng,
             status:
-              activeRide.status === RIDE_STATUSES.MEETING_UP
+              currentRide.status === RIDE_STATUSES.MEETING_UP
                 ? arrived
                   ? "Arrived at meetup"
                   : "Heading to meetup"
@@ -848,11 +1174,9 @@ export default function LocationScreen() {
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [activeRide]);
+  }, [activeRide, meetupPoint, destinationPoint]);
 
-  {
-    /* Arrival effect */
-  }
+  // === Arrival detection effect ===
   useEffect(() => {
     if (activeRide?.status !== RIDE_STATUSES.MEETING_UP) return;
 
@@ -915,7 +1239,9 @@ export default function LocationScreen() {
 
     if (arrived && !rideReadyToComplete) {
       setRideReadyToComplete(true);
-      setNotification("Ride is ready to complete. Creator can finish the ride.");
+      setNotification(
+        "Ride is ready to complete. Creator can finish the ride.",
+      );
 
       setTimeout(() => {
         setNotification("");
@@ -927,6 +1253,7 @@ export default function LocationScreen() {
 
   // Trip completion is controlled by the ride creator through the action button.
 
+  // === Location and route setup ===
   const getLocation = async () => {
     try {
       let { status } = await Location.requestForegroundPermissionsAsync();
@@ -959,6 +1286,7 @@ export default function LocationScreen() {
     joinRide(match.rider);
   };
 
+  // === Render gating ===
   if (loading || !region) {
     return (
       <View style={styles.center}>
@@ -1051,7 +1379,7 @@ export default function LocationScreen() {
           )}
         </MapView>
 
-        {activeRide && (
+        {shouldShowRideSheet && activeRide && (
           <RideBottomSheet
             ref={bottomSheetRef}
             destination={activeRide.destination}
@@ -1071,6 +1399,14 @@ export default function LocationScreen() {
             rideEfficiency={rideEfficiency}
             availableMatches={topMatches}
             onJoinMatch={handleJoinMatch}
+            onLeaveRide={handleLeaveRide}
+            onJoinRide={handleJoinActiveRide}
+            onRemoveMember={handleRemoveMember}
+            leavingRide={leavingRide}
+            joiningRide={joiningRide}
+            currentUsername={currentUsername}
+            creatorUsername={activeRide.creatorUsername}
+            removeMemberLoadingId={removingMemberId}
           />
         )}
 
@@ -1099,6 +1435,216 @@ export default function LocationScreen() {
           value={destination}
           onChangeText={(text) => setDestination(text)}
         />
+
+        {/* Find Matches Button */}
+        <TouchableOpacity
+          style={[
+            styles.findMatchesBtn,
+            searchingMatches && styles.findMatchesBtnLoading,
+          ]}
+          onPress={handleFindMatches}
+          disabled={searchingMatches}
+        >
+          {searchingMatches ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.findMatchesBtnText}>Find Matches</Text>
+          )}
+        </TouchableOpacity>
+
+        {/* Match Results Panel - shown before activeRide is created */}
+        {matchResultsVisible && !activeRide && (
+          <View style={styles.matchResultsPanel}>
+            <View style={styles.matchResultsHeader}>
+              <Text style={styles.matchResultsTitle}>
+                Recommended Rides ({topMatches.length})
+              </Text>
+              <TouchableOpacity onPress={() => setMatchResultsVisible(false)}>
+                <Ionicons name="close" size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            {loadingMatches && (
+              <View style={styles.matchResultsLoading}>
+                <ActivityIndicator color="#fff" size="large" />
+                <Text style={styles.matchResultsLoadingText}>
+                  Finding rides...
+                </Text>
+              </View>
+            )}
+
+            {error && (
+              <View style={styles.matchResultsError}>
+                <Text style={styles.matchResultsErrorText}>{error}</Text>
+              </View>
+            )}
+
+            {!loadingMatches && topMatches.length === 0 && !error && (
+              <View style={styles.matchResultsEmpty}>
+                <Text style={styles.matchResultsEmptyText}>
+                  No matching rides found.
+                </Text>
+                <TouchableOpacity
+                  style={styles.createRideBtn}
+                  onPress={async () => {
+                    // Create a new ride with the selected destination
+                    if (!destination.trim()) {
+                      Alert.alert("Error", "Destination is required.");
+                      return;
+                    }
+                    setCreatingRide(true);
+                    try {
+                      const newRide = await createRideApi(
+                        destination,
+                        userLocation?.latitude || 5.6037,
+                        userLocation?.longitude || -0.187,
+                      );
+                      const createdRide: Ride = {
+                        id: newRide.id.toString(),
+                        destination: newRide.destination,
+                        members: [
+                          createRideMember(
+                            currentUsername || "You",
+                            Date.now(),
+                          ),
+                        ],
+                        capacity: newRide.capacity || 4,
+                        status: "waiting",
+                        createdAt: new Date(),
+                        expiresAt: new Date(Date.now() + 180000),
+                        backendRideId: newRide.id,
+                        creatorUsername: currentUsername || "You",
+                      };
+                      setActiveRide(createdRide);
+                      setMatchResultsVisible(false);
+                      setMatchSearchVersion(0);
+                      setDestination("");
+                      setDestinationLat(null);
+                      setDestinationLng(null);
+                      Alert.alert("Success", "Ride created!");
+                    } catch (err) {
+                      Alert.alert("Error", "Failed to create ride.");
+                    } finally {
+                      setCreatingRide(false);
+                    }
+                  }}
+                  disabled={creatingRide}
+                >
+                  {creatingRide ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.createRideBtnText}>
+                      Create New Ride
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {!loadingMatches && topMatches.length > 0 && (
+              <FlatList
+                data={topMatches}
+                keyExtractor={(item) =>
+                  item.rideId?.toString() || Math.random().toString()
+                }
+                scrollEnabled={true}
+                style={styles.matchResultsList}
+                renderItem={({ item: match }) => (
+                  <View style={styles.matchCard}>
+                    <View style={styles.matchCardHeader}>
+                      <Text style={styles.matchCardName}>
+                        {match.rider?.name}
+                      </Text>
+                      <Text style={styles.matchPercentage}>
+                        {Math.round(match.matchPercentage)}% match
+                      </Text>
+                    </View>
+                    <Text style={styles.matchCardText}>
+                      Destination: {match.rider?.destination}
+                    </Text>
+                    <Text style={styles.matchCardText}>
+                      Pickup in: {match.estimatedPickupTime} min
+                    </Text>
+                    <Text style={styles.matchCardText}>
+                      Distance: {match.distance?.toFixed(1)} km
+                    </Text>
+                    <Text style={styles.matchCardText}>
+                      Save: ₵{match.estimatedSavings?.toFixed(2)}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.joinMatchBtn}
+                      onPress={() => {
+                        if (match.rideId) {
+                          joinMatchRide(match.rideId);
+                          setMatchResultsVisible(false);
+                          setMatchSearchVersion(0);
+                        }
+                      }}
+                      disabled={joinLoadingId === match.rideId}
+                    >
+                      {joinLoadingId === match.rideId ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : (
+                        <Text style={styles.joinMatchBtnText}>
+                          Join This Ride
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                )}
+              />
+            )}
+
+            {!loadingMatches && topMatches.length > 0 && (
+              <TouchableOpacity
+                style={styles.createRideAltBtn}
+                onPress={async () => {
+                  if (!destination.trim()) {
+                    Alert.alert("Error", "Destination is required.");
+                    return;
+                  }
+                  setCreatingRide(true);
+                  try {
+                    const newRide = await createRideApi(
+                      destination,
+                      userLocation?.latitude || 5.6037,
+                      userLocation?.longitude || -0.187,
+                    );
+                    const createdRide: Ride = {
+                      id: newRide.id.toString(),
+                      destination: newRide.destination,
+                      members: [
+                        createRideMember(currentUsername || "You", Date.now()),
+                      ],
+                      capacity: newRide.capacity || 4,
+                      status: "waiting",
+                      createdAt: new Date(),
+                      expiresAt: new Date(Date.now() + 180000),
+                      backendRideId: newRide.id,
+                      creatorUsername: currentUsername || "You",
+                    };
+                    setActiveRide(createdRide);
+                    setMatchResultsVisible(false);
+                    setMatchSearchVersion(0);
+                    setDestination("");
+                    setDestinationLat(null);
+                    setDestinationLng(null);
+                    Alert.alert("Success", "Ride created!");
+                  } catch (err) {
+                    Alert.alert("Error", "Failed to create ride.");
+                  } finally {
+                    setCreatingRide(false);
+                  }
+                }}
+                disabled={creatingRide}
+              >
+                <Text style={styles.createRideAltBtnText}>
+                  Or Create New Ride
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
 
         {/* Collapsible Rides List Header */}
         <TouchableOpacity
@@ -1129,18 +1675,26 @@ export default function LocationScreen() {
                 const isJoining = joinLoadingId === ride.id;
                 const isOwnRide = currentUsername === ride.creator_username;
                 const alreadyJoined = currentUsername
-                  ? ride.members.some((member) => member.username === currentUsername)
+                  ? ride.members.some(
+                      (member) => member.username === currentUsername,
+                    )
                   : false;
                 const isActiveRide = activeRide?.id === ride.id.toString();
 
                 return (
                   <View style={styles.rideCard}>
                     <View style={styles.rideCardHeader}>
-                      <Text style={styles.rideCardDestination}>{ride.destination}</Text>
-                      <Text style={styles.rideCardStatus}>{getStatusLabel(ride.status)}</Text>
+                      <Text style={styles.rideCardDestination}>
+                        {ride.destination}
+                      </Text>
+                      <Text style={styles.rideCardStatus}>
+                        {getStatusLabel(ride.status)}
+                      </Text>
                     </View>
 
-                    <Text style={styles.rideCardText}>Creator: {ride.creator_username}</Text>
+                    <Text style={styles.rideCardText}>
+                      Creator: {ride.creator_username}
+                    </Text>
                     <Text style={styles.rideCardText}>
                       Members: {ride.members.length}/{ride.capacity}
                     </Text>
@@ -1148,11 +1702,22 @@ export default function LocationScreen() {
                     <TouchableOpacity
                       style={[
                         styles.joinRideBtn,
-                        (isFull || isUnavailable || isOwnRide || alreadyJoined || isActiveRide) &&
+                        (isFull ||
+                          isUnavailable ||
+                          isOwnRide ||
+                          alreadyJoined ||
+                          isActiveRide) &&
                           styles.joinRideBtnDisabled,
                       ]}
                       onPress={() => handleBackendRideJoin(ride)}
-                      disabled={isFull || isUnavailable || isOwnRide || alreadyJoined || isActiveRide || isJoining}
+                      disabled={
+                        isFull ||
+                        isUnavailable ||
+                        isOwnRide ||
+                        alreadyJoined ||
+                        isActiveRide ||
+                        isJoining
+                      }
                     >
                       {isJoining ? (
                         <ActivityIndicator color="#fff" />
@@ -1161,12 +1726,12 @@ export default function LocationScreen() {
                           {isFull
                             ? "Ride Full"
                             : isUnavailable
-                            ? "Unavailable"
-                            : isOwnRide
-                            ? "Your Ride"
-                            : alreadyJoined || isActiveRide
-                            ? "Joined"
-                            : "Join Ride"}
+                              ? "Unavailable"
+                              : isOwnRide
+                                ? "Your Ride"
+                                : alreadyJoined || isActiveRide
+                                  ? "Joined"
+                                  : "Join Ride"}
                         </Text>
                       )}
                     </TouchableOpacity>
@@ -1186,7 +1751,10 @@ export default function LocationScreen() {
         {!selectedUser && !activeRide && (
           <View style={styles.buttonContainer}>
             <TouchableOpacity
-              style={[styles.createBtn, creatingRide && styles.createBtnDisabled]}
+              style={[
+                styles.createBtn,
+                creatingRide && styles.createBtnDisabled,
+              ]}
               onPress={createRide}
               disabled={creatingRide}
             >
@@ -1307,7 +1875,7 @@ const styles = StyleSheet.create({
   },
   ridesHeaderBtn: {
     position: "absolute",
-    top: 130,
+    top: 190,
     left: 20,
     right: 20,
     backgroundColor: "#2563EB",
@@ -1327,7 +1895,7 @@ const styles = StyleSheet.create({
   },
   ridesListContainer: {
     position: "absolute",
-    top: 190,
+    top: 250,
     left: 20,
     right: 20,
     maxHeight: 280,
@@ -1342,7 +1910,7 @@ const styles = StyleSheet.create({
   },
   noRidesContainer: {
     position: "absolute",
-    top: 190,
+    top: 250,
     left: 20,
     right: 20,
     backgroundColor: "rgba(255,255,255,0.98)",
@@ -1401,6 +1969,160 @@ const styles = StyleSheet.create({
   joinRideBtnText: {
     color: "#fff",
     fontWeight: "700",
+    fontSize: 14,
+  },
+  findMatchesBtn: {
+    position: "absolute",
+    top: 120,
+    left: 20,
+    right: 20,
+    height: 50,
+    backgroundColor: "#2563EB",
+    borderRadius: 12,
+    justifyContent: "center",
+    alignItems: "center",
+    elevation: 10,
+    zIndex: 100,
+  },
+  findMatchesBtnLoading: {
+    opacity: 0.7,
+  },
+  findMatchesBtnText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 16,
+  },
+  matchResultsPanel: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(0,0,0,0.85)",
+    zIndex: 200,
+    paddingTop: 60,
+  },
+  matchResultsHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingBottom: 15,
+  },
+  matchResultsTitle: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 18,
+  },
+  matchResultsLoading: {
+    justifyContent: "center",
+    alignItems: "center",
+    paddingVertical: 40,
+  },
+  matchResultsLoadingText: {
+    color: "#fff",
+    marginTop: 12,
+    fontSize: 16,
+  },
+  matchResultsError: {
+    backgroundColor: "#FCA5A5",
+    marginHorizontal: 20,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    marginBottom: 15,
+  },
+  matchResultsErrorText: {
+    color: "#7F1D1D",
+    fontWeight: "600",
+    fontSize: 14,
+  },
+  matchResultsEmpty: {
+    paddingHorizontal: 20,
+    paddingVertical: 40,
+    alignItems: "center",
+  },
+  matchResultsEmptyText: {
+    color: "#fff",
+    fontSize: 16,
+    textAlign: "center",
+    marginBottom: 20,
+  },
+  matchResultsList: {
+    paddingHorizontal: 20,
+    marginBottom: 20,
+    maxHeight: 400,
+  },
+  matchCard: {
+    backgroundColor: "rgba(255,255,255,0.95)",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+  },
+  matchCardHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  matchCardName: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  matchPercentage: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#10B981",
+    backgroundColor: "#ECFDF5",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  matchCardText: {
+    fontSize: 13,
+    color: "#4B5563",
+    marginBottom: 6,
+  },
+  joinMatchBtn: {
+    marginTop: 12,
+    backgroundColor: "#2563EB",
+    paddingVertical: 12,
+    borderRadius: 10,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  joinMatchBtnText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 14,
+  },
+  createRideBtn: {
+    backgroundColor: "#10B981",
+    paddingVertical: 14,
+    borderRadius: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  createRideBtnText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 16,
+  },
+  createRideAltBtn: {
+    marginHorizontal: 20,
+    marginBottom: 20,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    paddingVertical: 12,
+    borderRadius: 10,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#fff",
+  },
+  createRideAltBtnText: {
+    color: "#fff",
+    fontWeight: "600",
     fontSize: 14,
   },
 });

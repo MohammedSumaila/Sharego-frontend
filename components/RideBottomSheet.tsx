@@ -3,6 +3,7 @@ import BottomSheet, { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import React, { forwardRef, useMemo } from "react";
 import {
   ActivityIndicator,
+  Alert,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -53,7 +54,10 @@ const getStatusStyle = (status: string) => {
 
 type Props = {
   destination: string;
-  members: string[];
+  members: {
+    id: number;
+    username: string;
+  }[];
   totalFare: number;
   splitFare: number;
   savings: number;
@@ -69,6 +73,14 @@ type Props = {
   rideEfficiency: RideEfficiency;
   availableMatches?: MatchResult[];
   onJoinMatch?: (match: MatchResult) => void;
+  onLeaveRide?: () => void;
+  onJoinRide?: () => void;
+  onRemoveMember?: (memberId: number) => void;
+  leavingRide?: boolean;
+  joiningRide?: boolean;
+  currentUsername?: string | null;
+  creatorUsername?: string | null;
+  removeMemberLoadingId?: number | null;
 };
 
 const RideBottomSheet = forwardRef<BottomSheet, Props>(
@@ -91,11 +103,53 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
       rideEfficiency,
       availableMatches = [],
       onJoinMatch,
+      onLeaveRide,
+      onJoinRide,
+      onRemoveMember,
+      leavingRide,
+      joiningRide,
+      currentUsername,
+      creatorUsername,
+      removeMemberLoadingId,
     },
     ref,
   ) => {
     const snapPoints = useMemo(() => ["35%", "65%", "95%"], []);
     const seatProgress = (members.length / 4) * 100;
+
+    const handleRemovePress = (memberId: number) => {
+      Alert.alert("Remove member", "Remove this member from the ride?", [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => onRemoveMember?.(memberId),
+        },
+      ]);
+    };
+
+    const normalizeUsername = (value?: string | null) =>
+      value?.trim().toLowerCase() || "";
+
+    const isCurrentUser = (memberUsername: string) => {
+      const normalizedMember = normalizeUsername(memberUsername);
+      if (!normalizedMember) {
+        return false;
+      }
+
+      if (!currentUsername) {
+        return normalizedMember === "you";
+      }
+
+      return normalizedMember === normalizeUsername(currentUsername);
+    };
+
+    const isCurrentMember = members.some((member) =>
+      isCurrentUser(member.username),
+    );
+
+    // Debug: log available matches passed from parent for troubleshooting
+    console.log("RideBottomSheet availableMatches:", availableMatches);
 
     return (
       <BottomSheet
@@ -175,29 +229,51 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
               </Animated.Text>
             </View>
             <View style={styles.membersGrid}>
-              {members.map((member, index) => (
-                <Animated.View
-                  key={index}
-                  entering={FadeInDown.delay(index * 120)}
-                  style={styles.memberCard}
-                >
-                  <Ionicons
-                    name="person-circle"
-                    size={28}
-                    color="#2563EB"
-                    style={styles.memberIcon}
-                  />
-                  <Text style={styles.memberText}>{member}</Text>
-                  {member === "You" && (
+              {members.map((member, index) => {
+                const isCreatorMember =
+                  normalizeUsername(member.username) ===
+                  normalizeUsername(creatorUsername);
+                const canRemoveMember = isCreator && !isCreatorMember;
+
+                return (
+                  <Animated.View
+                    key={member.id}
+                    entering={FadeInDown.delay(index * 120)}
+                    style={styles.memberCard}
+                  >
                     <Ionicons
-                      name="star"
-                      size={16}
-                      color="#F59E0B"
-                      style={styles.starIcon}
+                      name="person-circle"
+                      size={28}
+                      color="#2563EB"
+                      style={styles.memberIcon}
                     />
-                  )}
-                </Animated.View>
-              ))}
+                    <View style={styles.memberInfo}>
+                      <Text style={styles.memberText}>{member.username}</Text>
+                      {isCreatorMember && (
+                        <Ionicons
+                          name="star"
+                          size={16}
+                          color="#F59E0B"
+                          style={styles.starIcon}
+                        />
+                      )}
+                    </View>
+                    {canRemoveMember && (
+                      <TouchableOpacity
+                        style={styles.removeMemberBtn}
+                        onPress={() => handleRemovePress(member.id)}
+                        disabled={removeMemberLoadingId === member.id}
+                      >
+                        {removeMemberLoadingId === member.id ? (
+                          <ActivityIndicator size="small" color="#DC2626" />
+                        ) : (
+                          <Ionicons name="close" size={14} color="#DC2626" />
+                        )}
+                      </TouchableOpacity>
+                    )}
+                  </Animated.View>
+                );
+              })}
             </View>
             <View style={styles.costCard}>
               <View style={styles.costRow}>
@@ -321,7 +397,8 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
                   </TouchableOpacity>
                 )}
 
-                {(rideStatus === "meeting_up" || rideStatus === "all_arrived") && (
+                {(rideStatus === "meeting_up" ||
+                  rideStatus === "all_arrived") && (
                   <TouchableOpacity
                     style={styles.confirmBtn}
                     onPress={startRide}
@@ -364,10 +441,41 @@ const RideBottomSheet = forwardRef<BottomSheet, Props>(
                 )}
               </>
             ) : (
-              <View style={styles.creatorInfoBox}>
-                <Text style={styles.creatorInfoText}>
-                  Ride control actions are available only to the creator.
-                </Text>
+              <View>
+                <View style={styles.creatorInfoBox}>
+                  <Text style={styles.creatorInfoText}>
+                    Ride control actions are available only to the creator.
+                  </Text>
+                </View>
+
+                {rideStatus !== "trip_started" &&
+                  rideStatus !== "completed" &&
+                  rideStatus !== "cancelled" &&
+                  (isCurrentMember ? (
+                    <TouchableOpacity
+                      style={styles.leaveRideBtn}
+                      onPress={onLeaveRide}
+                      disabled={leavingRide}
+                    >
+                      {leavingRide ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : (
+                        <Text style={styles.btnText}>Leave Ride</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.joinRideBtn}
+                      onPress={onJoinRide}
+                      disabled={joiningRide}
+                    >
+                      {joiningRide ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : (
+                        <Text style={styles.btnText}>Join Ride</Text>
+                      )}
+                    </TouchableOpacity>
+                  ))}
               </View>
             )}
           </View>
@@ -552,6 +660,13 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
 
+  memberInfo: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    marginRight: 6,
+  },
+
   memberText: {
     fontSize: 14,
     color: "#374151",
@@ -560,6 +675,15 @@ const styles = StyleSheet.create({
 
   starIcon: {
     marginLeft: 4,
+  },
+
+  removeMemberBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#FEF2F2",
   },
 
   costCard: {
@@ -618,6 +742,20 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: "center",
     shadowColor: "#DC2626",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+
+  joinRideBtn: {
+    marginTop: 10,
+    marginBottom: 0,
+    backgroundColor: "#10B981",
+    padding: 14,
+    borderRadius: 12,
+    alignItems: "center",
+    shadowColor: "#10B981",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
     shadowRadius: 4,
@@ -816,5 +954,13 @@ const styles = StyleSheet.create({
     color: "#92400E",
     fontSize: 13,
     lineHeight: 18,
+  },
+
+  leaveRideBtn: {
+    marginTop: 10,
+    backgroundColor: "#F59E0B",
+    padding: 14,
+    borderRadius: 12,
+    alignItems: "center",
   },
 });

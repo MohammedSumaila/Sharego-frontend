@@ -41,3 +41,19 @@ app-example
 # generated native folders
 /ios
 /android
+
+# ======================
+# Django / Python
+# ======================
+
+backend/venv/
+backend/__pycache__/
+backend/*.pyc
+backend/db.sqlite3
+
+# Python cache
+*.py[cod]
+__pycache__/
+
+# Environment variables
+.env

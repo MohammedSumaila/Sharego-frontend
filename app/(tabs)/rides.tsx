@@ -32,7 +32,7 @@ export default function RidesScreen() {
 
       {activeRide.members.map((member, index) => (
         <Text key={index} style={styles.member}>
-          • {member}
+          • {member.username}
         </Text>
       ))}
 
